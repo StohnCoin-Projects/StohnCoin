@@ -43,6 +43,7 @@
 #include <script/script.h>
 #include <script/sigcache.h>
 #include <signet.h>
+#include <streams.h>
 #include <tinyformat.h>
 #include <txdb.h>
 #include <txmempool.h>
@@ -4235,8 +4236,21 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
 
     const CChainParams& params{GetParams()};
 
+    // Reindex reads genesis from disk instead of initializing it via LoadGenesisBlock.
+    // The configured genesis has no parent for the contextual checks.
+    const bool reindexing_genesis{dbp && pindex->nHeight == 0 && pindex->GetBlockHash() == params.GetConsensus().hashGenesisBlock};
+    if (reindexing_genesis) {
+        CDataStream disk_block{SER_DISK, CLIENT_VERSION};
+        CDataStream configured_block{SER_DISK, CLIENT_VERSION};
+        disk_block << block;
+        configured_block << params.GenesisBlock();
+        if (!std::equal(disk_block.begin(), disk_block.end(), configured_block.begin(), configured_block.end())) {
+            return state.Invalid(BlockValidationResult::BLOCK_MUTATED, "bad-genesis-block", "genesis block differs from configured genesis");
+        }
+    }
+
     if (!CheckBlock(block, state, params.GetConsensus()) ||
-        !ContextualCheckBlock(block, state, *this, pindex->pprev)) {
+        (!reindexing_genesis && !ContextualCheckBlock(block, state, *this, pindex->pprev))) {
         if (state.IsInvalid() && state.GetResult() != BlockValidationResult::BLOCK_MUTATED) {
             pindex->nStatus |= BLOCK_FAILED_VALID;
             m_blockman.m_dirty_blockindex.insert(pindex);
